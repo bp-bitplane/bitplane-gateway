@@ -16,6 +16,10 @@ _Avoid_: Server (on its own), proxy, router
 A gateway on the client's own machine.
 _Avoid_: Embedded gateway
 
+**On-demand gateway**:
+A local gateway that cc started itself; it exits once no client has used it for a while, and cc may replace it with its own version.
+_Avoid_: Auto gateway, managed gateway
+
 **Remote gateway**:
 A gateway on another machine, which its user runs and configures.
 _Avoid_: Hosted gateway, cloud gateway
