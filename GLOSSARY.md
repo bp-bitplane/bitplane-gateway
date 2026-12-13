@@ -36,12 +36,12 @@ _Avoid_: Host record, host config
 The name a gateway knows a host by; unique within that gateway's host list, so the same host may carry different ids on different gateways.
 _Avoid_: Host name, alias
 
-**Local host**:
-The host a gateway runs on, always present under the reserved id `local` and never listed in its host list.
-_Avoid_: Localhost, self
+**Local instance**:
+A host on the gateway's own machine, listed in its host list, whose daemon the gateway starts under the host id as instance name and stops when it exits; a gateway may run any number, or none.
+_Avoid_: Local host, localhost, self
 
 **Gateway-run host**:
-A host whose daemon the gateway installs, starts, restarts and updates; the local host is always one.
+A host whose daemon the gateway installs, starts, restarts and updates; exactly the local instances are.
 _Avoid_: Managed host, provisioned host
 
 **User-run host**:
