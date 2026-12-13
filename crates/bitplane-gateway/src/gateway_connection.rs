@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use bitplane_protocol::gateway::{GatewayHelloParams, GatewayHelloResult, GatewayHosts};
+use bitplane_protocol::gateway::{
+    GatewayHelloParams, GatewayHelloResult, GatewayHosts, GatewayHostsRestartParams,
+};
 use bitplane_protocol::hello::overlap;
 use bitplane_protocol::{
     ErrorCode, Id, MIN_PROTOCOL_VERSION, Notification, PROTOCOL_VERSION, Request, Response,
@@ -71,6 +73,7 @@ pub async fn serve(socket: WebSocket, gateway: Arc<Gateway>) {
                         let current = hosts.borrow_and_update().clone();
                         Response::ok(request.id, to_value(&current))
                     }
+                    method::GATEWAY_HOSTS_RESTART => restart(request, &gateway),
                     other => Response::err(
                         Some(request.id),
                         RpcError::new(RpcError::METHOD_NOT_FOUND, format!("unknown method {other}")),
@@ -96,6 +99,31 @@ pub async fn serve(socket: WebSocket, gateway: Arc<Gateway>) {
             }
         }
     }
+}
+
+/// User-run hosts are the user's to restart; restarting a local instance
+/// comes with protocol#59.
+fn restart(request: Request, gateway: &Gateway) -> Response {
+    let params: GatewayHostsRestartParams =
+        match request.params.map(serde_json::from_value).transpose() {
+            Ok(Some(params)) => params,
+            Ok(None) => return invalid_params(request.id, "gateway.hosts.restart needs params"),
+            Err(error) => return invalid_params(request.id, &error.to_string()),
+        };
+    let error = if gateway.ssh_hosts.contains_key(&params.id) {
+        RpcError::new(
+            RpcError::SERVER_ERROR,
+            "This daemon is run on the host; restart it there",
+        )
+    } else if gateway.instances.contains_key(&params.id) {
+        RpcError::new(
+            RpcError::SERVER_ERROR,
+            "restarting a local instance is not available in this gateway",
+        )
+    } else {
+        RpcError::protocol(ErrorCode::NotFound, format!("no host {}", params.id), None)
+    };
+    Response::err(Some(request.id), error)
 }
 
 /// The reply to the connection's first request: `Err` is sent and the

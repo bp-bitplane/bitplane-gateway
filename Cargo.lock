@@ -157,7 +157,7 @@ dependencies = [
 [[package]]
 name = "bitplane-protocol"
 version = "0.1.0"
-source = "git+https://github.com/bp-bitplane/bitplane-protocol?rev=87c323847eda9c33879ce3ac7bdcc80752ab7414#87c323847eda9c33879ce3ac7bdcc80752ab7414"
+source = "git+https://github.com/bp-bitplane/bitplane-protocol?rev=e0b6ec415e22047edb94aadaebb47e03adbeb97c#e0b6ec415e22047edb94aadaebb47e03adbeb97c"
 dependencies = [
  "serde",
  "serde_json",

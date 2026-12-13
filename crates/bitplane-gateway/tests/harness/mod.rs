@@ -32,6 +32,18 @@ pub struct HostDirs {
     _runtime: tempfile::TempDir,
 }
 
+/// A daemon the user runs; stopped with SIGTERM when dropped.
+pub struct UserDaemon(Child);
+
+impl Drop for UserDaemon {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.id() {
+            // SAFETY: kill has no memory effects; the pid is this test's child.
+            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        }
+    }
+}
+
 pub struct GatewayBuilder {
     config: Option<String>,
     args: Vec<String>,
@@ -77,9 +89,96 @@ impl HostDirs {
             ("XDG_STATE_HOME".into(), format!("{home}/.local/state")),
             ("XDG_RUNTIME_DIR".into(), runtime.clone()),
             ("TMPDIR".into(), runtime),
-            ("PATH".into(), "/usr/bin:/bin".into()),
+            (
+                "PATH".into(),
+                format!("{}:/usr/bin:/bin", self.stub_bin().display()),
+            ),
             ("SHELL".into(), "/bin/sh".into()),
         ]
+    }
+
+    /// First on every process's `PATH`: the stub `ssh` and the server's
+    /// daemon live here.
+    pub fn stub_bin(&self) -> PathBuf {
+        self.home.join("stub-bin")
+    }
+
+    /// An `ssh` that logs its arguments and runs the remote command here.
+    /// Destination `unreachable` fails as ssh does; `noisy` fails with a
+    /// long message.
+    pub fn install_ssh_stub(&self) {
+        let script = format!(
+            r#"#!/bin/sh
+for arg in "$@"; do printf '%s\n' "$arg" >> '{log}'; done
+printf -- '--\n' >> '{log}'
+eval "destination=\${{$(($# - 1))}}"
+eval "command=\${{$#}}"
+case "$destination" in
+unreachable)
+  echo "ssh: Could not resolve hostname unreachable: nodename nor servname provided, or not known" >&2
+  exit 255 ;;
+noisy)
+  i=0; message=""
+  while [ $i -lt 20 ]; do message="${{message}}Permission denied (publickey). "; i=$((i + 1)); done
+  echo "$message" >&2
+  exit 255 ;;
+esac
+exec /bin/sh -c "$command"
+"#,
+            log = self.ssh_log().display()
+        );
+        write_executable(&self.stub_bin().join("ssh"), script.as_bytes());
+    }
+
+    /// Every `ssh` run so far, as its argument list.
+    pub fn ssh_runs(&self) -> Vec<Vec<String>> {
+        let text = std::fs::read_to_string(self.ssh_log()).unwrap_or_default();
+        let mut runs = Vec::new();
+        let mut run = Vec::new();
+        for line in text.lines() {
+            if line == "--" {
+                runs.push(std::mem::take(&mut run));
+            } else {
+                run.push(line.to_string());
+            }
+        }
+        runs
+    }
+
+    fn ssh_log(&self) -> PathBuf {
+        self.home.join("ssh-args.log")
+    }
+
+    /// The daemon a user installed on the "server", on `PATH` as
+    /// `bitplane-sessiond`. Written once: macOS kills a binary rewritten in
+    /// place while it runs.
+    pub fn install_server_daemon(&self) -> PathBuf {
+        let binary = self.stub_bin().join("bitplane-sessiond");
+        if !binary.exists() {
+            write_executable(&binary, bitplane_gateway::DAEMON_PAYLOAD);
+        }
+        binary
+    }
+
+    /// `serve --instance <instance>` started by hand, as on a server; waits
+    /// until it holds its lock.
+    pub async fn start_user_daemon(&self, instance: &str) -> UserDaemon {
+        let before = self.running_daemons();
+        let child = Command::new(self.install_server_daemon())
+            .args(["--instance", instance, "serve"])
+            .env_clear()
+            .envs(self.env())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        while self.running_daemons() == before {
+            assert!(Instant::now() < deadline, "the user's daemon did not start");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        UserDaemon(child)
     }
 
     pub fn config_file(&self) -> PathBuf {
@@ -505,4 +604,11 @@ pub fn locked(pidfile: &Path) -> bool {
     use std::os::fd::AsRawFd;
     // SAFETY: flock on an fd this function owns.
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 }
+}
+
+fn write_executable(path: &Path, contents: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, contents).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }

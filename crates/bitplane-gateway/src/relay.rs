@@ -14,6 +14,7 @@ use tokio::process::{Child, ChildStderr};
 
 use crate::gateway_connection::close;
 use crate::server::Gateway;
+use crate::ssh::{SSH_FAILED_EXIT, SshHost};
 
 /// How much of the bridge's stderr is kept for a failure's message.
 const STDERR_TAIL: usize = 16;
@@ -27,7 +28,8 @@ pub async fn serve(socket: WebSocket, id: String, gateway: Arc<Gateway>) {
     // The upgrade is already accepted: the client's frames wait here until
     // the upstream is live.
     let mut pending: Vec<Vec<u8>> = Vec::new();
-    let open = open_local(&gateway, &id);
+    let ssh = gateway.ssh_hosts.get(&id).cloned();
+    let open = open_upstream(&gateway, &id, ssh.as_ref());
     tokio::pin!(open);
     let mut child = loop {
         tokio::select! {
@@ -94,9 +96,15 @@ pub async fn serve(socket: WebSocket, id: String, gateway: Arc<Gateway>) {
                         tracing::info!(host = %id, ?status, "upstream ended");
                         let _ = sink.send(close(codes::UPSTREAM_ENDED, "the daemon connection ended")).await;
                     } else {
-                        let message = failure_message(&tail, status);
-                        tracing::warn!(host = %id, %message, "bridge failed");
-                        attempt.failed(HostErrorPhase::Bridge, message.clone());
+                        let ssh_failed = ssh.is_some()
+                            && matches!(&status, Ok(status) if status.code() == Some(SSH_FAILED_EXIT));
+                        let (phase, message) = if ssh_failed {
+                            (HostErrorPhase::Ssh, ssh_message(&tail, &status))
+                        } else {
+                            (HostErrorPhase::Bridge, failure_message(&tail, &status))
+                        };
+                        tracing::warn!(host = %id, ?phase, %message, "bridge failed");
+                        attempt.failed(phase, message.clone());
                         let _ = sink.send(close(codes::CONNECT_FAILED, &message)).await;
                     }
                     return;
@@ -127,6 +135,19 @@ pub async fn serve(socket: WebSocket, id: String, gateway: Arc<Gateway>) {
                 return;
             }
         }
+    }
+}
+
+async fn open_upstream(
+    gateway: &Gateway,
+    id: &str,
+    ssh: Option<&SshHost>,
+) -> Result<Child, (HostErrorPhase, String)> {
+    match ssh {
+        Some(ssh) => ssh
+            .spawn()
+            .map_err(|error| (HostErrorPhase::Ssh, format!("could not run ssh: {error}"))),
+        None => open_local(gateway, id).await,
     }
 }
 
@@ -210,10 +231,28 @@ async fn log_stderr(stderr: ChildStderr, log: std::path::PathBuf, tail: Arc<Mute
     }
 }
 
+/// ssh's stderr, which names why it failed.
+fn ssh_message(
+    tail: &Mutex<Vec<String>>,
+    status: &std::io::Result<std::process::ExitStatus>,
+) -> String {
+    let lines: Vec<String> = tail
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return failure_message(tail, status);
+    }
+    lines.join("\n")
+}
+
 /// The bridge's last stderr line, which names why it failed.
 fn failure_message(
     tail: &Mutex<Vec<String>>,
-    status: std::io::Result<std::process::ExitStatus>,
+    status: &std::io::Result<std::process::ExitStatus>,
 ) -> String {
     let tail = tail.lock().unwrap();
     match tail.iter().rev().find(|line| !line.trim().is_empty()) {

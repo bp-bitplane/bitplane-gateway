@@ -4,6 +4,7 @@ pub mod hosts;
 pub mod local;
 pub mod relay;
 pub mod server;
+pub mod ssh;
 
 pub const GATEWAY_NAME: &str = "bpg-server";
 pub const GATEWAY_VERSION: &str = env!("CARGO_PKG_VERSION");

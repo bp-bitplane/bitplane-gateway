@@ -20,6 +20,7 @@ use tokio::sync::watch;
 use crate::config::{Config, HostKind, Paths};
 use crate::hosts::Hosts;
 use crate::local::{Install, LocalInstance};
+use crate::ssh::SshHost;
 
 /// How long an on-demand gateway outlives its last client.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -44,6 +45,8 @@ pub struct Gateway {
     pub install: Install,
     /// Every `transport = "local"` host, by id.
     pub instances: BTreeMap<String, LocalInstance>,
+    /// Every user-run host, by id.
+    pub ssh_hosts: BTreeMap<String, SshHost>,
     pub activity: Activity,
     /// Turns `true` once; every connection then closes.
     pub shutdown: watch::Receiver<bool>,
@@ -130,6 +133,7 @@ pub async fn run(
         tracing::warn!(%address, "listening on a non-loopback address: the gateway has no auth, so anyone who can reach it controls your hosts");
     }
     let mut instances = BTreeMap::new();
+    let mut ssh_hosts = BTreeMap::new();
     for entry in config.hosts {
         match entry.kind {
             HostKind::Local { home_dir } => {
@@ -137,8 +141,19 @@ pub async fn run(
                 let log = host_log(&paths, &entry.id);
                 instances.insert(entry.id.clone(), LocalInstance::new(entry.id, home, log));
             }
-            HostKind::Ssh { .. } => {
-                tracing::warn!(host = %entry.id, "SSH hosts are not served yet; skipping it");
+            HostKind::Ssh {
+                destination,
+                ssh_args,
+                command,
+            } => {
+                ssh_hosts.insert(
+                    entry.id,
+                    SshHost {
+                        destination,
+                        ssh_args,
+                        command,
+                    },
+                );
             }
         }
     }
@@ -154,7 +169,12 @@ pub async fn run(
         hosts: Hosts::new(
             instances
                 .keys()
-                .map(|id| (id.clone(), HostTransport::Local)),
+                .map(|id| (id.clone(), HostTransport::Local))
+                .chain(
+                    ssh_hosts
+                        .keys()
+                        .map(|id| (id.clone(), HostTransport::System)),
+                ),
         ),
         install: Install::new(
             paths.install.clone(),
@@ -162,6 +182,7 @@ pub async fn run(
             crate::DAEMON_PAYLOAD,
         ),
         instances,
+        ssh_hosts,
         activity: Activity(watch::Sender::new(0)),
         shutdown,
         paths,
