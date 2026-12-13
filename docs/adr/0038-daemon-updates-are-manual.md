@@ -24,6 +24,7 @@ This replaces the exact version match of [How a host is bootstrapped](https://gi
 
 ## Consequences
 
+- Amended by ADR 0039: only gateway-run hosts (in M2, the local host) are updated, through `gateway.hosts.restart { id, update: true }`; user-run hosts show no "behind" mark; `stdio` picks the instance by sending `hello` to each running one, newest first.
 - Amends sessiond ADR 0035: its "through the gateway this happens automatically on connect" now reads "on a daemon restart".
 - Amends [How cc gets a gateway, and who owns the local daemon](https://github.com/bp-bitplane/bitplane-cc/issues/62): replacing the local gateway no longer asks "Update restarts N sessions"; the card's Update does.
 - Several hosts can run different daemon versions behind one gateway.

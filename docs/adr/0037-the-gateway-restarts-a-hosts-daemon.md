@@ -27,6 +27,7 @@ A daemon restart (protocol glossary) goes through the gateway: a client calls `g
 
 ## Consequences
 
+- Amended by ADR 0039: the gateway runs the host-side `bitplane-sessiond restart [--update]` instead of `shutdown --restore`, a restart keeps the running version and only `update: true` starts the gateway's, and only gateway-run hosts (in M2, the local host) can be restarted.
 - Amends "the gateway never retries" from [What cc sees when a host's connection drops](https://github.com/bp-bitplane/bitplane-gateway/issues/6): after a restart the user asked for, the gateway starts the daemon itself.
 - Adds the `restarting` host status, the `shutdown` error phase and close code `4004` to [How the gateway reaches a host's daemon over system SSH](https://github.com/bp-bitplane/bitplane-gateway/issues/5) and [What cc sees when a host's connection drops](https://github.com/bp-bitplane/bitplane-gateway/issues/6).
 - `bpg` offers no restart in M2 (it has no CLI), and modules are still probed only at daemon start (sessiond ADR 0023).
