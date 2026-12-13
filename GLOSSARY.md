@@ -40,6 +40,14 @@ _Avoid_: Host name, alias
 The host a gateway runs on, always present under the reserved id `local` and never listed in its host list.
 _Avoid_: Localhost, self
 
+**Gateway-run host**:
+A host whose daemon the gateway installs, starts, restarts and updates; the local host is always one.
+_Avoid_: Managed host, provisioned host
+
+**User-run host**:
+A host whose daemon the user installs and starts, and which the gateway only connects to; it is never restarted or updated through the gateway.
+_Avoid_: Unmanaged host, external host, attached host
+
 **Gateway connection**:
 A client's connection to the gateway itself, used to learn the gateway's identity and its host list; it never reaches a daemon.
 _Avoid_: Control connection, admin connection
