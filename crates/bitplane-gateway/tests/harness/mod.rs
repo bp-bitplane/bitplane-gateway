@@ -313,6 +313,13 @@ impl GatewayBuilder {
     }
 
     pub async fn start(self, dirs: &HostDirs) -> Gateway {
+        self.try_start(dirs)
+            .await
+            .unwrap_or_else(|log| panic!("bpg-server exited:\n{log}"))
+    }
+
+    /// [`Self::start`], with the log of a gateway that exited before listening.
+    pub async fn try_start(self, dirs: &HostDirs) -> Result<Gateway, String> {
         let mut child = self.command(dirs).spawn().unwrap();
         let log = dirs.home.join("bpg-server.log");
         let mut lines = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
@@ -322,27 +329,27 @@ impl GatewayBuilder {
                 file.write_all(format!("{line}\n").as_bytes())
                     .await
                     .unwrap();
+                // tokio's File writes in the background; log() reads the file at any time.
+                file.flush().await.unwrap();
                 if let Some(rest) = line.split("listening on ").nth(1) {
-                    return rest.split_whitespace().next().unwrap().to_string();
+                    return Ok(rest.split_whitespace().next().unwrap().to_string());
                 }
             }
-            panic!(
-                "bpg-server exited:\n{}",
-                std::fs::read_to_string(&log).unwrap()
-            );
+            Err(std::fs::read_to_string(&log).unwrap())
         })
         .await
-        .expect("bpg-server listened in time");
+        .expect("bpg-server listened in time")?;
         tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
                 let _ = file.write_all(format!("{line}\n").as_bytes()).await;
+                let _ = file.flush().await;
             }
         });
-        Gateway {
+        Ok(Gateway {
             child,
             address,
             log,
-        }
+        })
     }
 }
 

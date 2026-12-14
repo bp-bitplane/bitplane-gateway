@@ -137,14 +137,22 @@ async fn a_config_without_a_local_host_starts_no_daemon() {
 #[tokio::test]
 async fn listen_comes_from_config_unless_the_flag_overrides_it() {
     let dirs = HostDirs::new();
-    let port = free_port();
-
-    let from_config = dirs
-        .gateway()
-        .config(&format!("listen = \"127.0.0.1:{port}\""))
-        .no_listen_flag()
-        .start(&dirs)
-        .await;
+    let mut attempts = 0;
+    // free_port() lets the port go before the gateway binds it, and a parallel test may take it.
+    let (port, from_config) = loop {
+        let port = free_port();
+        let started = dirs
+            .gateway()
+            .config(&format!("listen = \"127.0.0.1:{port}\""))
+            .no_listen_flag()
+            .try_start(&dirs)
+            .await;
+        match started {
+            Ok(gateway) => break (port, gateway),
+            Err(log) if log.contains("Address already in use") && attempts < 5 => attempts += 1,
+            Err(log) => panic!("bpg-server exited:\n{log}"),
+        }
+    };
     assert_eq!(from_config.address, format!("127.0.0.1:{port}"));
     drop(from_config);
 
