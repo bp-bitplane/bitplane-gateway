@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
-bitplane-protocol = { git = "https://github.com/bp-bitplane/bitplane-protocol", rev = "e0b6ec415e22047edb94aadaebb47e03adbeb97c" }
+bitplane-protocol = { git = "https://github.com/bp-bitplane/bitplane-protocol", rev = "283b3fdfac8eba2c462d69ed406207efeb7fba39" }
 clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 libc = "0.2"

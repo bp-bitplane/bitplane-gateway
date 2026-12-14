@@ -24,8 +24,15 @@ pub async fn serve(socket: WebSocket, gateway: Arc<Gateway>) {
     let mut shutdown = gateway.shutdown.clone();
     let mut helloed = false;
     let mut watching = false;
+    // Replies to requests answered off the loop, e.g. a restart.
+    let (replies, mut later) = tokio::sync::mpsc::unbounded_channel::<Response>();
     loop {
         tokio::select! {
+            Some(response) = later.recv() => {
+                if sink.send(reply(response)).await.is_err() {
+                    return;
+                }
+            }
             message = stream.next() => {
                 let text = match message {
                     Some(Ok(Message::Text(text))) => text,
@@ -73,7 +80,29 @@ pub async fn serve(socket: WebSocket, gateway: Arc<Gateway>) {
                         let current = hosts.borrow_and_update().clone();
                         Response::ok(request.id, to_value(&current))
                     }
-                    method::GATEWAY_HOSTS_RESTART => restart(request, &gateway),
+                    method::GATEWAY_HOSTS_RESTART => match restart_params(request) {
+                        Ok((id, params)) => {
+                            let (gateway, replies) = (gateway.clone(), replies.clone());
+                            tokio::spawn(async move {
+                                let _ = replies.send(restart(id, params, &gateway).await);
+                            });
+                            continue;
+                        }
+                        Err(response) => response,
+                    },
+                    method::GATEWAY_SHUTDOWN => {
+                        if gateway.request_stop() {
+                            Response::ok(request.id, json!({}))
+                        } else {
+                            Response::err(
+                                Some(request.id),
+                                RpcError::new(
+                                    RpcError::SERVER_ERROR,
+                                    "This gateway was started by its user and runs until they stop it",
+                                ),
+                            )
+                        }
+                    }
                     other => Response::err(
                         Some(request.id),
                         RpcError::new(RpcError::METHOD_NOT_FOUND, format!("unknown method {other}")),
@@ -101,29 +130,43 @@ pub async fn serve(socket: WebSocket, gateway: Arc<Gateway>) {
     }
 }
 
-/// User-run hosts are the user's to restart; restarting a local instance
-/// comes with protocol#59.
-fn restart(request: Request, gateway: &Gateway) -> Response {
-    let params: GatewayHostsRestartParams =
-        match request.params.map(serde_json::from_value).transpose() {
-            Ok(Some(params)) => params,
-            Ok(None) => return invalid_params(request.id, "gateway.hosts.restart needs params"),
-            Err(error) => return invalid_params(request.id, &error.to_string()),
-        };
-    let error = if gateway.ssh_hosts.contains_key(&params.id) {
-        RpcError::new(
-            RpcError::SERVER_ERROR,
-            "This daemon is run on the host; restart it there",
-        )
-    } else if gateway.instances.contains_key(&params.id) {
-        RpcError::new(
-            RpcError::SERVER_ERROR,
-            "restarting a local instance is not available in this gateway",
-        )
-    } else {
-        RpcError::protocol(ErrorCode::NotFound, format!("no host {}", params.id), None)
-    };
-    Response::err(Some(request.id), error)
+fn restart_params(request: Request) -> Result<(Id, GatewayHostsRestartParams), Response> {
+    match request.params.map(serde_json::from_value).transpose() {
+        Ok(Some(params)) => Ok((request.id, params)),
+        Ok(None) => Err(invalid_params(
+            request.id,
+            "gateway.hosts.restart needs params",
+        )),
+        Err(error) => Err(invalid_params(request.id, &error.to_string())),
+    }
+}
+
+/// Resolves once the local instance runs again; user-run hosts are the
+/// user's to restart.
+async fn restart(id: Id, params: GatewayHostsRestartParams, gateway: &Arc<Gateway>) -> Response {
+    if gateway.ssh_hosts.contains_key(&params.id) {
+        return Response::err(
+            Some(id),
+            RpcError::new(
+                RpcError::SERVER_ERROR,
+                "This daemon is run on the host; restart it there",
+            ),
+        );
+    }
+    match gateway
+        .restart(&params.id, params.update.unwrap_or(false))
+        .await
+    {
+        Some(Ok(())) => Response::ok(id, json!({})),
+        // The phase is in the host's status.
+        Some(Err((_, message))) => {
+            Response::err(Some(id), RpcError::new(RpcError::SERVER_ERROR, message))
+        }
+        None => Response::err(
+            Some(id),
+            RpcError::protocol(ErrorCode::NotFound, format!("no host {}", params.id), None),
+        ),
+    }
 }
 
 /// The reply to the connection's first request: `Err` is sent and the

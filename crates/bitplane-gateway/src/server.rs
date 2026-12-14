@@ -15,11 +15,11 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bitplane_protocol::gateway::{GatewayInfo, GatewayMode, HostTransport};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::config::{Config, HostKind, Paths};
 use crate::hosts::Hosts;
-use crate::local::{Install, LocalInstance};
+use crate::local::{HostError, Install, LocalInstance};
 use crate::ssh::SshHost;
 
 /// How long an on-demand gateway outlives its last client.
@@ -34,6 +34,8 @@ pub struct Options {
     pub mode: GatewayMode,
     pub idle_timeout: Duration,
     pub busy_poll: Duration,
+    /// How long a restart's shutdown may take.
+    pub shutdown_timeout: Duration,
     pub paths: Paths,
     pub config: Config,
 }
@@ -50,6 +52,9 @@ pub struct Gateway {
     pub activity: Activity,
     /// Turns `true` once; every connection then closes.
     pub shutdown: watch::Receiver<bool>,
+    /// `gateway.shutdown` on an on-demand gateway.
+    stop_requested: Notify,
+    shutdown_timeout: Duration,
     paths: Paths,
 }
 
@@ -63,23 +68,36 @@ impl Gateway {
         host_log(&self.paths, id)
     }
 
-    /// The local instance `id`, unpacked and started; the error is the
-    /// host's status.
-    pub async fn start_instance(
-        &self,
+    /// Restarts the local instance `id`, or joins its running restart;
+    /// `None` when `id` is no local instance. The restart runs to the end
+    /// even if the caller goes away.
+    pub async fn restart(
+        self: &Arc<Self>,
         id: &str,
-    ) -> Result<(&LocalInstance, PathBuf), (bitplane_protocol::gateway::HostErrorPhase, String)>
-    {
-        let instance = self
-            .instances
-            .get(id)
-            .expect("only local instances are served");
-        let binary =
-            self.install.ensure_installed().await.map_err(|message| {
-                (bitplane_protocol::gateway::HostErrorPhase::Install, message)
-            })?;
-        instance.ensure_running(&binary).await?;
-        Ok((instance, binary))
+        update: bool,
+    ) -> Option<Result<(), HostError>> {
+        let instance = self.instances.get(id)?;
+        let (mut done, lead) = instance.join_restart(update);
+        if lead {
+            let (gateway, id) = (self.clone(), id.to_string());
+            tokio::spawn(async move {
+                gateway.instances[&id]
+                    .restart(&gateway.install, &gateway.hosts, gateway.shutdown_timeout)
+                    .await;
+            });
+        }
+        let result = done.wait_for(Option::is_some).await.ok()?;
+        result.clone()
+    }
+
+    /// Stops an on-demand gateway as its idle exit would; `false` for an
+    /// explicit one, which runs until its user stops it.
+    pub fn request_stop(&self) -> bool {
+        if self.info.mode != GatewayMode::OnDemand {
+            return false;
+        }
+        self.stop_requested.notify_one();
+        true
     }
 
     /// Whether a daemon this gateway started reports a busy agent.
@@ -124,6 +142,7 @@ pub async fn run(
         mode,
         idle_timeout,
         busy_poll,
+        shutdown_timeout,
         paths,
         config,
     } = options;
@@ -185,6 +204,8 @@ pub async fn run(
         ssh_hosts,
         activity: Activity(watch::Sender::new(0)),
         shutdown,
+        stop_requested: Notify::new(),
+        shutdown_timeout,
         paths,
     });
 
@@ -198,17 +219,20 @@ pub async fn run(
     for id in gateway.instances.keys() {
         let (gateway, id) = (gateway.clone(), id.clone());
         tokio::spawn(async move {
-            if let Err((phase, message)) = gateway.start_instance(&id).await {
+            let instance = &gateway.instances[&id];
+            if let Err((phase, message)) = instance.ensure_running(&gateway.install).await {
                 tracing::warn!(host = %id, %message, "could not start the local instance");
                 gateway.hosts.set_error(&id, phase, message);
             }
         });
     }
     let idle = idle_exit(gateway.clone(), mode, idle_timeout, busy_poll);
+    let requested = gateway.clone();
     let stopped = async move {
         tokio::select! {
             () = stop => {}
             () = idle => tracing::info!("no clients for {}s; exiting", idle_timeout.as_secs()),
+            () = requested.stop_requested.notified() => tracing::info!("asked to shut down; exiting"),
         }
         stopping.send_replace(true);
     };

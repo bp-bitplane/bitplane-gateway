@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use bitplane_gateway::config::{self, Paths};
+use bitplane_gateway::local::SHUTDOWN_TIMEOUT;
 use bitplane_gateway::server::{BUSY_POLL, IDLE_TIMEOUT, Options, run};
 use bitplane_protocol::gateway::GatewayMode;
 use clap::Parser;
@@ -24,6 +25,9 @@ struct Cli {
     /// Seconds between busy-agent checks once an on-demand gateway is idle.
     #[arg(long, hide = true)]
     busy_poll: Option<u64>,
+    /// Seconds a restart's shutdown may take.
+    #[arg(long, hide = true)]
+    shutdown_timeout: Option<u64>,
 }
 
 fn main() -> ExitCode {
@@ -59,6 +63,10 @@ fn main() -> ExitCode {
             .map(Duration::from_secs)
             .unwrap_or(IDLE_TIMEOUT),
         busy_poll: cli.busy_poll.map(Duration::from_secs).unwrap_or(BUSY_POLL),
+        shutdown_timeout: cli
+            .shutdown_timeout
+            .map(Duration::from_secs)
+            .unwrap_or(SHUTDOWN_TIMEOUT),
         paths,
         config,
     };

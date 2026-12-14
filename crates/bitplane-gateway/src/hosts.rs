@@ -38,6 +38,7 @@ struct Counters {
     transport: HostTransport,
     connecting: usize,
     live: usize,
+    restarting: bool,
     error: Option<(HostErrorPhase, String)>,
 }
 
@@ -78,6 +79,25 @@ impl Hosts {
     /// instance; cleared by the next live connection.
     pub fn set_error(&self, id: &str, phase: HostErrorPhase, message: String) {
         self.update(id, |counters| counters.error = Some((phase, message)));
+    }
+
+    /// `restarting` until [`Hosts::restarted`] or [`Hosts::restart_failed`].
+    pub fn restarting(&self, id: &str) {
+        self.update(id, |counters| counters.restarting = true);
+    }
+
+    pub fn restarted(&self, id: &str) {
+        self.update(id, |counters| {
+            counters.restarting = false;
+            counters.error = None;
+        });
+    }
+
+    pub fn restart_failed(&self, id: &str, phase: HostErrorPhase, message: String) {
+        self.update(id, |counters| {
+            counters.restarting = false;
+            counters.error = Some((phase, message));
+        });
     }
 
     fn update(&self, id: &str, change: impl FnOnce(&mut Counters)) {
@@ -148,12 +168,15 @@ impl Counters {
             transport,
             connecting: 0,
             live: 0,
+            restarting: false,
             error: None,
         }
     }
 
     fn status(&self) -> HostStatus {
-        if self.live > 0 {
+        if self.restarting {
+            HostStatus::Restarting
+        } else if self.live > 0 {
             HostStatus::Ready
         } else if self.connecting > 0 {
             HostStatus::Connecting

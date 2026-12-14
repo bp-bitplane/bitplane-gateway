@@ -13,6 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr};
 
 use crate::gateway_connection::close;
+use crate::local::HostError;
 use crate::server::Gateway;
 use crate::ssh::{SSH_FAILED_EXIT, SshHost};
 
@@ -31,10 +32,10 @@ pub async fn serve(socket: WebSocket, id: String, gateway: Arc<Gateway>) {
     let ssh = gateway.ssh_hosts.get(&id).cloned();
     let open = open_upstream(&gateway, &id, ssh.as_ref());
     tokio::pin!(open);
-    let mut child = loop {
+    let (mut child, generation) = loop {
         tokio::select! {
             opened = &mut open => match opened {
-                Ok(child) => break child,
+                Ok(opened) => break opened,
                 Err((phase, message)) => {
                     tracing::warn!(host = %id, %message, "could not open the upstream");
                     attempt.failed(phase, message.clone());
@@ -57,6 +58,14 @@ pub async fn serve(socket: WebSocket, id: String, gateway: Arc<Gateway>) {
         }
     };
 
+    // Only a local instance restarts; elsewhere this never changes.
+    let mut generations = gateway
+        .instances
+        .get(&id)
+        .map(|instance| instance.generations())
+        .unwrap_or_else(|| tokio::sync::watch::channel(generation).1);
+    let restarted =
+        |generations: &tokio::sync::watch::Receiver<u64>| *generations.borrow() != generation;
     let mut stdin = child.stdin.take().expect("piped");
     let mut stdout = child.stdout.take().expect("piped");
     let tail = Arc::new(Mutex::new(Vec::new()));
@@ -92,7 +101,9 @@ pub async fn serve(socket: WebSocket, id: String, gateway: Arc<Gateway>) {
                 if read == 0 {
                     let status = child.wait().await;
                     let _ = tokio::time::timeout(Duration::from_secs(1), stderr).await;
-                    if attempt.is_live() {
+                    if restarted(&generations) {
+                        let _ = sink.send(close(codes::DAEMON_RESTART, "the daemon is restarting")).await;
+                    } else if attempt.is_live() {
                         tracing::info!(host = %id, ?status, "upstream ended");
                         let _ = sink.send(close(codes::UPSTREAM_ENDED, "the daemon connection ended")).await;
                     } else {
@@ -129,6 +140,14 @@ pub async fn serve(socket: WebSocket, id: String, gateway: Arc<Gateway>) {
                     }
                 }
             }
+            changed = generations.changed() => {
+                if changed.is_err() || !restarted(&generations) {
+                    continue;
+                }
+                stop(&mut child).await;
+                let _ = sink.send(close(codes::DAEMON_RESTART, "the daemon is restarting")).await;
+                return;
+            }
             () = crate::server::stopped(&mut shutdown) => {
                 stop(&mut child).await;
                 let _ = sink.send(close(codes::GATEWAY_SHUTTING_DOWN, "gateway shutting down")).await;
@@ -138,27 +157,27 @@ pub async fn serve(socket: WebSocket, id: String, gateway: Arc<Gateway>) {
     }
 }
 
+/// The upstream and the generation of the local instance it bridges to
+/// (0 for a user-run host).
 async fn open_upstream(
     gateway: &Gateway,
     id: &str,
     ssh: Option<&SshHost>,
-) -> Result<Child, (HostErrorPhase, String)> {
+) -> Result<(Child, u64), HostError> {
     match ssh {
         Some(ssh) => ssh
             .spawn()
+            .map(|child| (child, 0))
             .map_err(|error| (HostErrorPhase::Ssh, format!("could not run ssh: {error}"))),
-        None => open_local(gateway, id).await,
+        None => {
+            let instance = gateway
+                .instances
+                .get(id)
+                .expect("only local instances and ssh hosts are served");
+            let bridge = instance.bridge(&gateway.install).await?;
+            Ok((bridge.child, bridge.generation))
+        }
     }
-}
-
-async fn open_local(gateway: &Gateway, id: &str) -> Result<Child, (HostErrorPhase, String)> {
-    let (instance, binary) = gateway.start_instance(id).await?;
-    instance.spawn_stdio(&binary).map_err(|error| {
-        (
-            HostErrorPhase::Bridge,
-            format!("could not run {}: {error}", binary.display()),
-        )
-    })
 }
 
 /// The client's connection is gone: the daemon sees an ordinary disconnect.

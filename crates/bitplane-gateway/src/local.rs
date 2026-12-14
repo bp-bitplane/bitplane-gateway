@@ -1,7 +1,9 @@
 //! Local instances (gateway ADR 0040): daemons on this machine the gateway
 //! starts as `serve --instance <id> --exclusive --lifeline-fd 3 --ready-fd 4`
 //! and bridges through `stdio --no-start`. Closing the lifeline, by exiting
-//! or crashing, stops them with restore.
+//! or crashing, stops them with restore. A restart (gateway ADR 0040) is
+//! `shutdown --restore` and a start of the same version, or of the
+//! gateway's for an update.
 
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -12,7 +14,9 @@ use std::time::Duration;
 use bitplane_protocol::gateway::HostErrorPhase;
 use bitplane_protocol::subcommand::{StatusLine, VersionLine};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
+
+use crate::hosts::Hosts;
 
 pub const DAEMON_BINARY: &str = "bitplane-sessiond";
 
@@ -21,6 +25,16 @@ const OWNED_EXIT: i32 = 4;
 
 /// How long a started daemon may take to bind its socket.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a restart's `shutdown --restore` may take; the daemon is never
+/// killed after it.
+pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Why a host is in `error`.
+pub type HostError = (HostErrorPhase, String);
+
+/// A restart's outcome, `None` while it runs.
+pub type RestartDone = watch::Receiver<Option<Result<(), HostError>>>;
 
 /// The embedded daemon, unpacked once into `<install>/<version>/`.
 pub struct Install {
@@ -37,12 +51,33 @@ pub struct LocalInstance {
     home: PathBuf,
     log: PathBuf,
     running: Mutex<Option<Running>>,
+    /// Bumped by every restart, while it holds `running`; a bridge opened
+    /// under an older value belongs to a stopped daemon.
+    generation: watch::Sender<u64>,
+    pending_restart: std::sync::Mutex<Option<PendingRestart>>,
 }
 
 /// A daemon this gateway started; dropping it closes the lifeline.
 struct Running {
     child: Child,
+    binary: PathBuf,
+    version: String,
     _lifeline: std::io::PipeWriter,
+}
+
+/// The restart every request for the host joins while it runs.
+struct PendingRestart {
+    update: bool,
+    /// Past the shutdown: an update joining now no longer changes the
+    /// version started.
+    starting: bool,
+    resolve: watch::Sender<Option<Result<(), HostError>>>,
+}
+
+/// A bridge's upstream: `generation` is the instance's when it opened.
+pub struct Bridge {
+    pub child: Child,
+    pub generation: u64,
 }
 
 impl Install {
@@ -92,24 +127,85 @@ impl LocalInstance {
             home,
             log,
             running: Mutex::new(None),
+            generation: watch::Sender::new(0),
+            pending_restart: std::sync::Mutex::new(None),
         }
     }
 
     /// Starts the instance unless the daemon this gateway started still
-    /// runs. One running outside the gateway is `owned` and left alone.
-    pub async fn ensure_running(&self, binary: &Path) -> Result<(), (HostErrorPhase, String)> {
+    /// runs, then opens a `stdio --no-start` bridge to it, killed when
+    /// dropped. One running outside the gateway is `owned` and left alone.
+    pub async fn bridge(&self, install: &Install) -> Result<Bridge, HostError> {
         let mut running = self.running.lock().await;
-        if let Some(current) = running.as_mut() {
-            match current.child.try_wait() {
-                Ok(None) => return Ok(()),
-                status => {
-                    tracing::warn!(host = %self.id, ?status, "the local daemon exited; starting it again");
-                    *running = None;
-                }
+        let binary = &self.ensure_started(&mut running, install).await?.binary;
+        let child = self
+            .command(binary)
+            .args(["stdio", "--no-start"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| {
+                (
+                    HostErrorPhase::Bridge,
+                    format!("could not run {}: {error}", binary.display()),
+                )
+            })?;
+        Ok(Bridge {
+            child,
+            generation: *self.generation.borrow(),
+        })
+    }
+
+    /// Starts the instance unless the daemon this gateway started still
+    /// runs.
+    pub async fn ensure_running(&self, install: &Install) -> Result<(), HostError> {
+        let mut running = self.running.lock().await;
+        self.ensure_started(&mut running, install).await.map(drop)
+    }
+
+    /// Changes once per restart; compare with [`Bridge::generation`].
+    pub fn generations(&self) -> watch::Receiver<u64> {
+        self.generation.subscribe()
+    }
+
+    /// The outcome of the running restart, joined, and whether the caller
+    /// must run it with [`LocalInstance::restart`]. An update joining a
+    /// restart that is still shutting down makes it an update.
+    pub fn join_restart(&self, update: bool) -> (RestartDone, bool) {
+        let mut pending = self.pending_restart.lock().unwrap();
+        if let Some(pending) = pending.as_mut() {
+            pending.update |= update && !pending.starting;
+            return (pending.resolve.subscribe(), false);
+        }
+        let (resolve, done) = watch::channel(None);
+        *pending = Some(PendingRestart {
+            update,
+            starting: false,
+            resolve,
+        });
+        (done, true)
+    }
+
+    /// Stops the daemon with restore and starts it again: the same version,
+    /// or the gateway's on an update when the running one is older. Holds
+    /// `running` throughout, so new bridges wait for the new daemon.
+    pub async fn restart(&self, install: &Install, hosts: &Hosts, shutdown_timeout: Duration) {
+        tracing::info!(host = %self.id, "restarting the local daemon");
+        hosts.restarting(&self.id);
+        let result = self.stop_and_start(install, shutdown_timeout).await;
+        match &result {
+            Ok(()) => hosts.restarted(&self.id),
+            Err((phase, message)) => {
+                tracing::warn!(host = %self.id, %message, "the restart failed");
+                hosts.restart_failed(&self.id, *phase, message.clone());
             }
         }
-        *running = Some(self.start(binary).await?);
-        Ok(())
+        // Under the lock: a request from now on starts the next restart.
+        if let Some(pending) = self.pending_restart.lock().unwrap().take() {
+            pending.resolve.send_replace(Some(result));
+        }
     }
 
     /// Whether the daemon this gateway started still runs.
@@ -118,18 +214,6 @@ impl LocalInstance {
         running
             .as_mut()
             .is_some_and(|current| matches!(current.child.try_wait(), Ok(None)))
-    }
-
-    /// `stdio --no-start`, bridging to the daemon this gateway started.
-    /// Killed when dropped.
-    pub fn spawn_stdio(&self, binary: &Path) -> std::io::Result<Child> {
-        self.command(binary)
-            .args(["stdio", "--no-start"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
     }
 
     /// The running daemon's `status`; `None` when none answers.
@@ -148,7 +232,97 @@ impl LocalInstance {
         serde_json::from_slice(&output.stdout).ok()
     }
 
-    async fn start(&self, binary: &Path) -> Result<Running, (HostErrorPhase, String)> {
+    async fn ensure_started<'a>(
+        &self,
+        running: &'a mut Option<Running>,
+        install: &Install,
+    ) -> Result<&'a Running, HostError> {
+        if let Some(current) = running.as_mut()
+            && let status @ (Ok(Some(_)) | Err(_)) = current.child.try_wait()
+        {
+            tracing::warn!(host = %self.id, ?status, "the local daemon exited; starting it again");
+            *running = None;
+        }
+        if running.is_none() {
+            let binary = install
+                .ensure_installed()
+                .await
+                .map_err(|message| (HostErrorPhase::Install, message))?;
+            *running = Some(self.start(&binary, install.version).await?);
+        }
+        Ok(running.as_ref().expect("started above"))
+    }
+
+    async fn stop_and_start(
+        &self,
+        install: &Install,
+        shutdown_timeout: Duration,
+    ) -> Result<(), HostError> {
+        let mut running = self.running.lock().await;
+        self.generation.send_modify(|generation| *generation += 1);
+        let mut previous = None;
+        if let Some(mut current) = running.take() {
+            if matches!(current.child.try_wait(), Ok(None)) {
+                if let Err(message) = self.shutdown(&current.binary, shutdown_timeout).await {
+                    *running = Some(current);
+                    return Err((HostErrorPhase::Shutdown, message));
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(5), current.child.wait()).await;
+            }
+            previous = Some((current.binary, current.version));
+        }
+        let update = {
+            let mut pending = self.pending_restart.lock().unwrap();
+            let pending = pending.as_mut().expect("a restart is pending");
+            pending.starting = true;
+            pending.update
+        };
+        let (binary, version) = match previous {
+            Some((binary, version))
+                if !(update && is_older(&version, install.version)) && binary.exists() =>
+            {
+                (binary, version)
+            }
+            _ => {
+                let binary = install
+                    .ensure_installed()
+                    .await
+                    .map_err(|message| (HostErrorPhase::Install, message))?;
+                (binary, install.version.to_string())
+            }
+        };
+        *running = Some(self.start(&binary, &version).await?);
+        Ok(())
+    }
+
+    /// `shutdown --restore` with the running version's binary; the error is
+    /// the shutdown phase's message.
+    async fn shutdown(&self, binary: &Path, timeout: Duration) -> Result<(), String> {
+        let log =
+            open_log(&self.log).map_err(|error| format!("{}: {error}", self.log.display()))?;
+        let status = self
+            .command(binary)
+            .args(["shutdown", "--restore"])
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().map_err(|error| error.to_string())?)
+            .stderr(log)
+            .kill_on_drop(true)
+            .status();
+        match tokio::time::timeout(timeout, status).await {
+            Ok(Ok(status)) if status.success() => Ok(()),
+            Ok(Ok(status)) => Err(format!(
+                "the daemon's shutdown failed ({status}); it keeps running; see {}",
+                self.log.display()
+            )),
+            Ok(Err(error)) => Err(format!("could not run {}: {error}", binary.display())),
+            Err(_) => Err(format!(
+                "the daemon did not shut down within {}s; it keeps running",
+                timeout.as_secs()
+            )),
+        }
+    }
+
+    async fn start(&self, binary: &Path, version: &str) -> Result<Running, HostError> {
         let failed = |message: String| (HostErrorPhase::Bridge, message);
         let (lifeline_read, lifeline) = std::io::pipe()
             .map_err(|error| failed(format!("could not open the lifeline: {error}")))?;
@@ -205,6 +379,8 @@ impl LocalInstance {
         match signalled {
             Ok(Ok(true)) => Ok(Running {
                 child,
+                binary: binary.to_path_buf(),
+                version: version.to_string(),
                 _lifeline: lifeline,
             }),
             Ok(_) => {
@@ -242,6 +418,16 @@ impl LocalInstance {
             .env("BITPLANE_HOME_DIR", &self.home);
         command
     }
+}
+
+/// Whether release version `a` is older than `b`; unparsable versions
+/// never are.
+fn is_older(a: &str, b: &str) -> bool {
+    let key = |version: &str| -> Option<Vec<u64>> {
+        let core = version.split(['-', '+']).next()?;
+        core.split('.').map(|part| part.parse().ok()).collect()
+    };
+    matches!((key(a), key(b)), (Some(a), Some(b)) if a < b)
 }
 
 fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
