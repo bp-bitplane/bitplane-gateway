@@ -246,3 +246,34 @@ async fn a_non_loopback_listen_warns_that_there_is_no_auth() {
 
     assert!(gateway.log().contains("no auth"), "{}", gateway.log());
 }
+
+#[tokio::test]
+async fn a_host_connection_whose_daemon_stops_after_it_was_ready_closes_with_4000() {
+    let dirs = HostDirs::new();
+    dirs.install_ssh_stub();
+    let daemon = dirs.start_user_daemon("local").await;
+    let gateway = dirs.gateway().config(BOX).start(&dirs).await;
+    let mut watcher = gateway.gateway_connection().await;
+    watcher.result("gateway.hosts.watch", json!({})).await;
+    let (mut host, _) = gateway.host("box").await;
+    wait_for_host(&mut watcher, "box", "ready").await;
+
+    drop(daemon);
+
+    assert_eq!(host.closed().await.0, 4000);
+    wait_for_host(&mut watcher, "box", "idle").await;
+}
+
+#[tokio::test]
+async fn shutting_down_closes_a_user_run_hosts_connections_with_4003() {
+    let dirs = HostDirs::new();
+    dirs.install_ssh_stub();
+    let _daemon = dirs.start_user_daemon("local").await;
+    let gateway = dirs.gateway().config(BOX).start(&dirs).await;
+    let (mut host, _) = gateway.host("box").await;
+
+    // SAFETY: the gateway is this test's child.
+    unsafe { libc::kill(gateway.pid(), libc::SIGTERM) };
+
+    assert_eq!(host.closed().await.0, 4003);
+}
