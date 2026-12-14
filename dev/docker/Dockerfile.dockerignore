@@ -1,0 +1,12 @@
+# The context is the plane root: only the four checkouts the build needs.
+*
+!bitplane-protocol
+!bitplane-sessiond
+!bitplane-cli
+!bitplane-gateway
+**/target
+**/node_modules
+**/.zig-cache
+**/zig-out
+**/.git
+bitplane-cli/website

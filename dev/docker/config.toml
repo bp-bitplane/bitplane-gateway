@@ -1,0 +1,13 @@
+# The dev gateway's hosts, written to ~/.bitplane/gateway/config.toml on the
+# first start. Edit it there and restart the container to apply.
+
+# A local instance: the gateway starts its daemon and stops it when it exits.
+[hosts.local]
+transport = "local"
+
+# A user-run host: a daemon started by hand in the container (instance `box`),
+# reached over ssh to localhost as on a real server.
+[hosts.box]
+destination = "dev@localhost"
+command = "bitplane-sessiond --instance box stdio --no-start"
+ssh_args = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]
