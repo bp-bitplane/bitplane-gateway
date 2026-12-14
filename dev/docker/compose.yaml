@@ -1,0 +1,21 @@
+# docker compose -f bitplane-gateway/dev/docker/compose.yaml up --build
+name: bitplane-dev
+
+services:
+  gateway:
+    build:
+      context: ../../..
+      dockerfile: bitplane-gateway/dev/docker/Dockerfile
+    # Loopback only: the gateway has no auth. Not 7420, which is cc's own gateway.
+    ports:
+      - "${BPG_DEV_BIND:-127.0.0.1}:${BPG_DEV_PORT:-7421}:7420"
+    # The default bridge: a compose network of its own can fail on a Docker
+    # whose address pools are used up, and nothing else joins this one.
+    network_mode: bridge
+    volumes:
+      - home:/home/dev
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+
+volumes:
+  home:
