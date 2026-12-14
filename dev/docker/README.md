@@ -24,9 +24,19 @@ setopt interactivecomments
 docker compose -f dev/docker/compose.yaml up --build
 ```
 
-In a dev cc (`pnpm dev` in `bitplane-cc`), open Gateways from the sidebar footer and add `http://127.0.0.1:7421`. Its hosts `local` and `box` appear in the host filter.
+Only the gateway is published, on `127.0.0.1:7421`; sshd and both daemons stay inside the container.
 
-The port is not 7420: cc treats `http://127.0.0.1:7420` as its own on-demand gateway, would use this one in its place, and might replace it. `BPG_DEV_PORT` picks another.
+Point a dev cc at it from `bitplane-cc`:
+
+```zsh
+setopt interactivecomments
+# a dev cc that uses only this gateway: it starts, replaces and stops no gateway of its own
+BITPLANE_CC_GATEWAY=http://127.0.0.1:7421 pnpm dev
+```
+
+With `BITPLANE_CC_GATEWAY` set, cc ignores its saved gateways, keeps its saved planes, tabs and sessions apart from the normal cc's, and refuses edits in the Gateways dialog, so it runs beside an installed cc without touching its gateway on `127.0.0.1:7420`. Its hosts `local` and `box` appear in the host filter. An installed cc can instead add `http://127.0.0.1:7421` in its Gateways dialog.
+
+The port is not 7420: that is cc's own on-demand gateway. `BPG_DEV_PORT` picks another.
 
 ### Loopback and "on this machine"
 
@@ -57,6 +67,6 @@ docker compose -f dev/docker/compose.yaml down -v
 - **Logs:** the gateway logs to the container's output; each host's bridge and daemon log to `~/.bitplane/gateway/state/hosts/<id>.log`.
 - **`box` without a daemon:** `pkill -TERM -f 'instance box serve'` in the container shell; cc shows the `bridge` error ("no compatible daemon running") in its error boxes.
 - **Starting `box` again by hand,** as a user would on a server: `bitplane-sessiond --instance box serve >>~/.bitplane-dev/box.log 2>&1 &`. cc sees a new instance. (`restart` and `shutdown --restore` subcommands come with protocol#59.)
-- **State survives restarts** in the `home` volume. `docker stop` stops the local instance through its lifeline and sends `box` SIGTERM, so both save their sessions.
+- **State survives restarts** in the `home` volume, except the unpacked `local` daemon: the entrypoint clears `~/.bitplane/bin`, so a rebuild runs the new one. `docker stop` stops the local instance through its lifeline and sends `box` SIGTERM, so both save their sessions.
 
 Rebuilds are incremental: cargo's registry, the target dir and Zig's cache live in BuildKit cache mounts.

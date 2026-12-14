@@ -22,6 +22,8 @@ as_dev sh -c '
 	grep -qsF "$(cat ~/.ssh/id_ed25519.pub)" ~/.ssh/authorized_keys \
 		|| cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
 	chmod 600 ~/.ssh/authorized_keys
+	# The gateway unpacks its daemon once per version; a rebuild keeps the version but not the bits.
+	rm -rf ~/.bitplane/bin
 	[ -f ~/.bitplane/gateway/config.toml ] \
 		|| cp /usr/local/share/bpg-dev/config.toml ~/.bitplane/gateway/config.toml
 '
