@@ -37,6 +37,8 @@ struct Counters {
     run: HostRun,
     transport: HostTransport,
     icon: Option<String>,
+    /// Saved to the config file since the gateway started; `Some(None)` removed it.
+    saved_icon: Option<Option<String>>,
     connecting: usize,
     live: usize,
     restarting: bool,
@@ -100,6 +102,13 @@ impl Hosts {
         self.update(id, |counters| {
             counters.restarting = false;
             counters.error = Some((phase, message));
+        });
+    }
+
+    /// `icon` is in the config file now and takes effect when the gateway restarts.
+    pub fn icon_saved(&self, id: &str, icon: Option<String>) {
+        self.update(id, |counters| {
+            counters.saved_icon = (icon != counters.icon).then_some(icon);
         });
     }
 
@@ -170,6 +179,7 @@ impl Counters {
             run,
             transport,
             icon,
+            saved_icon: None,
             connecting: 0,
             live: 0,
             restarting: false,
@@ -207,8 +217,13 @@ impl State {
                     transport: counters.transport,
                     status: counters.status(),
                     icon: counters.icon.clone(),
+                    saved_icon: counters
+                        .saved_icon
+                        .as_ref()
+                        .map(|icon| icon.clone().unwrap_or_default()),
                 })
                 .collect(),
+            pending_restart: Some(self.hosts.values().any(|c| c.saved_icon.is_some())),
         }
     }
 }

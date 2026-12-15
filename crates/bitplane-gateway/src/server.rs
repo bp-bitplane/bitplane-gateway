@@ -56,6 +56,8 @@ pub struct Gateway {
     stop_requested: Notify,
     shutdown_timeout: Duration,
     paths: Paths,
+    /// Serialises edits of the config file.
+    config_edit: std::sync::Mutex<()>,
 }
 
 /// Counts open connections, for the on-demand idle exit.
@@ -88,6 +90,14 @@ impl Gateway {
         }
         let result = done.wait_for(Option::is_some).await.ok()?;
         result.clone()
+    }
+
+    /// Saves host `id`'s icon to the config file, for the next start.
+    pub fn set_icon(&self, id: &str, icon: Option<String>) -> Result<(), String> {
+        let _edit = self.config_edit.lock().unwrap();
+        crate::config::set_icon(&self.paths.config, id, icon.as_deref())?;
+        self.hosts.icon_saved(id, icon);
+        Ok(())
     }
 
     /// Stops an on-demand gateway as its idle exit would; `false` for an
@@ -217,6 +227,7 @@ pub async fn run(
         stop_requested: Notify::new(),
         shutdown_timeout,
         paths,
+        config_edit: std::sync::Mutex::new(()),
     });
 
     let app = Router::new()

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use bitplane_protocol::gateway::{
     GatewayHelloParams, GatewayHelloResult, GatewayHosts, GatewayHostsRestartParams,
+    GatewayHostsSetIconParams,
 };
 use bitplane_protocol::hello::overlap;
 use bitplane_protocol::{
@@ -90,6 +91,7 @@ pub async fn serve(socket: WebSocket, gateway: Arc<Gateway>) {
                         }
                         Err(response) => response,
                     },
+                    method::GATEWAY_HOSTS_SET_ICON => set_icon(request, &gateway),
                     method::GATEWAY_SHUTDOWN => {
                         if gateway.request_stop() {
                             Response::ok(request.id, json!({}))
@@ -138,6 +140,31 @@ fn restart_params(request: Request) -> Result<(Id, GatewayHostsRestartParams), R
             "gateway.hosts.restart needs params",
         )),
         Err(error) => Err(invalid_params(request.id, &error.to_string())),
+    }
+}
+
+fn set_icon(request: Request, gateway: &Gateway) -> Response {
+    let params: GatewayHostsSetIconParams =
+        match request.params.map(serde_json::from_value).transpose() {
+            Ok(Some(params)) => params,
+            Ok(None) => return invalid_params(request.id, "gateway.hosts.setIcon needs params"),
+            Err(error) => return invalid_params(request.id, &error.to_string()),
+        };
+    if !gateway.hosts.contains(&params.id) {
+        return Response::err(
+            Some(request.id),
+            RpcError::protocol(ErrorCode::NotFound, format!("no host {}", params.id), None),
+        );
+    }
+    if let Some(Err(error)) = params.icon.as_deref().map(crate::config::validate_icon) {
+        return invalid_params(request.id, &error);
+    }
+    match gateway.set_icon(&params.id, params.icon) {
+        Ok(()) => Response::ok(request.id, json!({})),
+        Err(message) => Response::err(
+            Some(request.id),
+            RpcError::new(RpcError::SERVER_ERROR, message),
+        ),
     }
 }
 
