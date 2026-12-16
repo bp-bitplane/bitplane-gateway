@@ -36,6 +36,7 @@ struct State {
 struct Counters {
     run: HostRun,
     transport: HostTransport,
+    icon: Option<String>,
     connecting: usize,
     live: usize,
     restarting: bool,
@@ -43,11 +44,13 @@ struct Counters {
 }
 
 impl Hosts {
-    /// `hosts` are the served hosts' ids and transports.
-    pub fn new(hosts: impl IntoIterator<Item = (String, HostTransport)>) -> Arc<Self> {
+    /// `hosts` are the served hosts' ids, transports and configured icons.
+    pub fn new(
+        hosts: impl IntoIterator<Item = (String, HostTransport, Option<String>)>,
+    ) -> Arc<Self> {
         let hosts = hosts
             .into_iter()
-            .map(|(id, transport)| (id, Counters::new(transport)))
+            .map(|(id, transport, icon)| (id, Counters::new(transport, icon)))
             .collect();
         let state = State { hosts };
         let published = watch::Sender::new(state.snapshot());
@@ -158,7 +161,7 @@ impl Drop for Attempt {
 }
 
 impl Counters {
-    fn new(transport: HostTransport) -> Self {
+    fn new(transport: HostTransport, icon: Option<String>) -> Self {
         let run = match transport {
             HostTransport::Local => HostRun::Gateway,
             _ => HostRun::User,
@@ -166,6 +169,7 @@ impl Counters {
         Self {
             run,
             transport,
+            icon,
             connecting: 0,
             live: 0,
             restarting: false,
@@ -202,6 +206,7 @@ impl State {
                     run: counters.run,
                     transport: counters.transport,
                     status: counters.status(),
+                    icon: counters.icon.clone(),
                 })
                 .collect(),
         }

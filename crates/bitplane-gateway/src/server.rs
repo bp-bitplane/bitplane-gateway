@@ -153,7 +153,9 @@ pub async fn run(
     }
     let mut instances = BTreeMap::new();
     let mut ssh_hosts = BTreeMap::new();
+    let mut icons = BTreeMap::new();
     for entry in config.hosts {
+        icons.insert(entry.id.clone(), entry.icon.clone());
         match entry.kind {
             HostKind::Local { home_dir } => {
                 let home = home_dir.unwrap_or_else(|| paths.home.clone());
@@ -188,12 +190,20 @@ pub async fn run(
         hosts: Hosts::new(
             instances
                 .keys()
-                .map(|id| (id.clone(), HostTransport::Local))
-                .chain(
-                    ssh_hosts
-                        .keys()
-                        .map(|id| (id.clone(), HostTransport::System)),
-                ),
+                .map(|id| {
+                    (
+                        id.clone(),
+                        HostTransport::Local,
+                        icons.get(id).cloned().flatten(),
+                    )
+                })
+                .chain(ssh_hosts.keys().map(|id| {
+                    (
+                        id.clone(),
+                        HostTransport::System,
+                        icons.get(id).cloned().flatten(),
+                    )
+                })),
         ),
         install: Install::new(
             paths.install.clone(),

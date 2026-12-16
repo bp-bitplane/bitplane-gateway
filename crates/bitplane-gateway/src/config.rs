@@ -20,6 +20,7 @@ transport = "local"
 # [hosts.server]
 # destination = "me@server.example"
 # ssh_args = ["-p", "2222"]
+# icon = "server"   # the icon cc shows for the host
 "#;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +33,8 @@ pub struct Config {
 pub struct HostEntry {
     pub id: String,
     pub kind: HostKind,
+    /// Passed through to clients, which pick a default when absent.
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -139,6 +142,8 @@ struct LocalTable {
     #[allow(dead_code)]
     transport: String,
     home_dir: Option<PathBuf>,
+    #[allow(dead_code)]
+    icon: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -150,11 +155,18 @@ struct SshTable {
     #[serde(default)]
     ssh_args: Vec<String>,
     command: Option<String>,
+    #[allow(dead_code)]
+    icon: Option<String>,
 }
 
 fn host_entry(id: String, table: toml::Value) -> Result<HostEntry, String> {
     validate_host_id(&id)?;
     let in_host = |error: toml::de::Error| format!("[hosts.{id}]: {}", error.message());
+    let icon = match table.get("icon") {
+        None => None,
+        Some(toml::Value::String(icon)) => Some(icon.clone()),
+        Some(_) => return Err(format!("[hosts.{id}]: icon must be a string")),
+    };
     let kind = match table.get("transport").map(|value| value.as_str()) {
         Some(Some("local")) => {
             let local: LocalTable = table.try_into().map_err(in_host)?;
@@ -178,7 +190,7 @@ fn host_entry(id: String, table: toml::Value) -> Result<HostEntry, String> {
         Some(Some(other)) => return Err(format!("[hosts.{id}]: unsupported transport {other:?}")),
         Some(None) => return Err(format!("[hosts.{id}]: transport must be a string")),
     };
-    Ok(HostEntry { id, kind })
+    Ok(HostEntry { id, kind, icon })
 }
 
 /// Created exclusively, so a racing gateway never overwrites a user's file.
@@ -228,6 +240,7 @@ mod tests {
             vec![HostEntry {
                 id: "local".into(),
                 kind: HostKind::Local { home_dir: None },
+                icon: None,
             }]
         );
     }
@@ -239,6 +252,7 @@ mod tests {
             [hosts.work]
             transport = "local"
             home_dir = "/scoped"
+            icon = "boxes"
             [hosts.box]
             destination = "me@box"
             ssh_args = ["-p", "2222"]
@@ -250,6 +264,7 @@ mod tests {
             kind: HostKind::Local {
                 home_dir: Some("/scoped".into())
             },
+            icon: Some("boxes".into()),
         }));
         assert!(config.hosts.contains(&HostEntry {
             id: "box".into(),
@@ -258,6 +273,7 @@ mod tests {
                 ssh_args: vec!["-p".into(), "2222".into()],
                 command: None,
             },
+            icon: None,
         }));
     }
 
@@ -269,6 +285,10 @@ mod tests {
             (
                 "[hosts.a]\ntransport = \"local\"\nhome_dir = \"rel\"",
                 "absolute",
+            ),
+            (
+                "[hosts.a]\ntransport = \"local\"\nicon = 3",
+                "icon must be a string",
             ),
             (
                 "[hosts.a]\ntransport = \"local\"\ndestination = \"x\"",

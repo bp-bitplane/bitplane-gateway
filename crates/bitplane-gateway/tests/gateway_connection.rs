@@ -105,6 +105,19 @@ async fn an_existing_config_is_never_rewritten() {
 }
 
 #[tokio::test]
+async fn a_hosts_configured_icon_is_reported_and_an_unset_one_is_absent() {
+    let dirs = HostDirs::new();
+    let config = "[hosts.work]\ntransport = \"local\"\nicon = \"boxes\"\n[hosts.box]\ndestination = \"me@box\"\n";
+    let gateway = dirs.gateway().config(config).start(&dirs).await;
+    let mut connection = gateway.gateway_connection().await;
+
+    let hosts = connection.result("gateway.hosts.watch", json!({})).await;
+
+    assert_eq!(host_in(&hosts, "work")["icon"], "boxes");
+    assert!(host_in(&hosts, "box").get("icon").is_none());
+}
+
+#[tokio::test]
 async fn an_invalid_config_makes_the_gateway_exit_with_its_error() {
     let dirs = HostDirs::new();
 
