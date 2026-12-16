@@ -81,6 +81,7 @@ async fn a_missing_config_is_written_with_one_local_instance() {
         hosts,
         json!({
             "hosts": [{ "id": "local", "run": "gateway", "transport": "local", "status": { "state": "idle" } }],
+            "pendingRestart": false,
         })
     );
     let written = std::fs::read_to_string(dirs.config_file()).unwrap();
@@ -118,6 +119,69 @@ async fn a_hosts_configured_icon_is_reported_and_an_unset_one_is_absent() {
 }
 
 #[tokio::test]
+async fn a_saved_icon_waits_in_the_config_for_the_next_start() {
+    let dirs = HostDirs::new();
+    let config = "[hosts.work]\ntransport = \"local\"\nicon = \"boxes\"\n[hosts.box]\ndestination = \"me@box\"\n";
+    let gateway = dirs.gateway().config(config).start(&dirs).await;
+    let mut connection = gateway.gateway_connection().await;
+    let hosts = connection.result("gateway.hosts.watch", json!({})).await;
+    assert_eq!(hosts["pendingRestart"], false);
+
+    connection
+        .result("gateway.hosts.setIcon", json!({"id": "box", "icon": "bug"}))
+        .await;
+    let hosts = connection.event("gateway.hosts.changed").await;
+    assert!(host_in(&hosts, "box").get("icon").is_none());
+    assert_eq!(host_in(&hosts, "box")["savedIcon"], "bug");
+    assert_eq!(hosts["pendingRestart"], true);
+
+    connection
+        .result("gateway.hosts.setIcon", json!({"id": "work"}))
+        .await;
+    let hosts = connection.event("gateway.hosts.changed").await;
+    assert_eq!(host_in(&hosts, "work")["icon"], "boxes");
+    assert_eq!(host_in(&hosts, "work")["savedIcon"], "");
+    assert_eq!(
+        std::fs::read_to_string(dirs.config_file()).unwrap(),
+        "[hosts.work]\ntransport = \"local\"\n[hosts.box]\ndestination = \"me@box\"\nicon = \"bug\"\n"
+    );
+
+    drop(connection);
+    let mut gateway = gateway;
+    gateway.kill().await;
+    let gateway = dirs.gateway().start(&dirs).await;
+    let mut connection = gateway.gateway_connection().await;
+    let hosts = connection.result("gateway.hosts.watch", json!({})).await;
+    assert_eq!(host_in(&hosts, "box")["icon"], "bug");
+    assert!(host_in(&hosts, "work").get("icon").is_none());
+    assert!(host_in(&hosts, "box").get("savedIcon").is_none());
+    assert_eq!(hosts["pendingRestart"], false);
+}
+
+#[tokio::test]
+async fn an_unknown_icon_or_host_is_refused() {
+    let dirs = HostDirs::new();
+    let gateway = dirs.gateway().start(&dirs).await;
+    let mut connection = gateway.gateway_connection().await;
+
+    let unknown_icon = connection
+        .call(
+            "gateway.hosts.setIcon",
+            json!({"id": "local", "icon": "rocket"}),
+        )
+        .await;
+    let unknown_host = connection
+        .call(
+            "gateway.hosts.setIcon",
+            json!({"id": "nope", "icon": "bug"}),
+        )
+        .await;
+
+    assert_eq!(unknown_icon["error"]["message"], "unknown icon \"rocket\"");
+    assert_eq!(unknown_host["error"]["message"], "no host nope");
+}
+
+#[tokio::test]
 async fn an_invalid_config_makes_the_gateway_exit_with_its_error() {
     let dirs = HostDirs::new();
 
@@ -140,7 +204,7 @@ async fn a_config_without_a_local_host_starts_no_daemon() {
 
     let hosts = connection.result("gateway.hosts.watch", json!({})).await;
 
-    assert_eq!(hosts, json!({ "hosts": [] }));
+    assert_eq!(hosts, json!({ "hosts": [], "pendingRestart": false }));
     let error = gateway.connect("/ws/hosts/local").await.err().unwrap();
     assert_eq!(http_status(&error), Some(404), "local is not implicit");
     assert_eq!(dirs.running_daemons(), 0);

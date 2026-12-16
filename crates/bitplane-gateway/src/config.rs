@@ -110,6 +110,63 @@ pub fn parse(text: &str) -> Result<Config, String> {
     })
 }
 
+/// The icon names a host's `icon` may take besides `letter-a` … `letter-z`; cc draws these.
+pub const HOST_ICONS: &[&str] = &[
+    "laptop",
+    "monitor",
+    "server",
+    "boxes",
+    "container",
+    "cloud",
+    "cpu",
+    "database",
+    "house",
+    "terminal",
+    "bug",
+    "building-complex",
+    "bot",
+    "folder-network",
+    "piggy-bank",
+    "ghost",
+    "layers",
+];
+
+pub fn validate_icon(icon: &str) -> Result<(), String> {
+    let letter = icon
+        .strip_prefix("letter-")
+        .is_some_and(|l| l.len() == 1 && l.chars().all(|c| c.is_ascii_lowercase()));
+    if letter || HOST_ICONS.contains(&icon) {
+        Ok(())
+    } else {
+        Err(format!("unknown icon {icon:?}"))
+    }
+}
+
+/// Saves `icon` as `[hosts.<id>] icon` in the file at `path`, or removes it, leaving the rest of
+/// the file as it is on disk.
+pub fn set_icon(path: &Path, id: &str, icon: Option<&str>) -> Result<(), String> {
+    let in_file = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let text = std::fs::read_to_string(path).map_err(|error| in_file(&error))?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|error| in_file(&error))?;
+    let host = doc
+        .get_mut("hosts")
+        .and_then(|hosts| hosts.as_table_like_mut())
+        .and_then(|hosts| hosts.get_mut(id))
+        .and_then(|host| host.as_table_like_mut())
+        .ok_or_else(|| format!("host `{id}` isn't in config.toml any more"))?;
+    match icon {
+        Some(icon) => {
+            host.insert("icon", toml_edit::value(icon));
+        }
+        None => {
+            host.remove("icon");
+        }
+    }
+    let temp = path.with_extension("toml.tmp");
+    std::fs::write(&temp, doc.to_string()).map_err(|error| in_file(&error))?;
+    std::fs::rename(&temp, path).map_err(|error| in_file(&error))
+}
+
 /// Host ids: `[a-z0-9][a-z0-9._-]*`, at most 64 characters.
 pub fn validate_host_id(id: &str) -> Result<(), String> {
     let mut chars = id.chars();
@@ -230,6 +287,43 @@ fn home_from_passwd() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setting_an_icon_changes_only_that_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let before = "# my hosts\n[hosts.work]\ntransport = \"local\" # here\n\n[hosts.box]\ndestination = \"me@box\"\nicon = \"cpu\"\n";
+        std::fs::write(&path, before).unwrap();
+
+        set_icon(&path, "work", Some("bug")).unwrap();
+        set_icon(&path, "box", None).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# my hosts\n[hosts.work]\ntransport = \"local\" # here\nicon = \"bug\"\n\n[hosts.box]\ndestination = \"me@box\"\n"
+        );
+    }
+
+    #[test]
+    fn setting_an_icon_on_a_host_gone_from_the_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[hosts.work]\ntransport = \"local\"\n").unwrap();
+
+        let error = set_icon(&path, "box", Some("bug")).unwrap_err();
+
+        assert_eq!(error, "host `box` isn't in config.toml any more");
+    }
+
+    #[test]
+    fn icons_are_the_known_names_and_single_letters() {
+        for icon in ["server", "folder-network", "letter-a", "letter-z"] {
+            assert_eq!(validate_icon(icon), Ok(()), "{icon}");
+        }
+        for icon in ["", "rocket", "letter-", "letter-ab", "letter-A", "letter-1"] {
+            assert!(validate_icon(icon).is_err(), "{icon}");
+        }
+    }
 
     #[test]
     fn the_default_config_lists_one_local_instance() {
