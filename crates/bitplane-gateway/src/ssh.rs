@@ -1,4 +1,4 @@
-//! User-run hosts (gateway ADR 0039): one system `ssh` per host connection,
+//! User-run hosts: one system `ssh` per host connection,
 //! running a `bitplane-sessiond stdio --no-start` the user installed there.
 
 use std::process::Stdio;
