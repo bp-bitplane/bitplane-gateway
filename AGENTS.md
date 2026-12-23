@@ -1,6 +1,6 @@
 # bitplane-gateway
 
-Host registry and router (`bpg-server`, `bpg`): reaches hosts over ssh, bootstraps `bp` and `bitplane-sessiond` on them, and forwards the sessiond protocol by host id.
+Host registry and router (`bpg-server`): runs the `bitplane-sessiond` daemon on its own machine, reaches daemons on other hosts over ssh, and relays clients to each by host id.
 
 ## Agent skills
 
@@ -10,7 +10,13 @@ GitHub issues across the `bp-bitplane` repos, collected on org Project #1; cross
 
 ### Domain docs
 
-Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+The docs and glossary are in `bitplane-docs`; ADRs are in `docs/adr/`. See `docs/agents/domain.md`.
+
+### User docs
+
+Concepts, guides and reference live under `docs/gateway/` in [bitplane-docs](https://github.com/bp-bitplane/bitplane-docs). Each reference page carries a status admonition under its `# ` heading: `:::implemented`, `:::in-progress` (body names what is missing) or `:::not-implemented`.
+
+A change in behaviour includes a `bitplane-docs` PR that updates its page and the page's admonition.
 
 ## Building against local checkouts
 
