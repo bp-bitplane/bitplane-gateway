@@ -3,6 +3,7 @@
 //! Its local instances run the embedded `bitplane-sessiond`.
 #![allow(dead_code)]
 
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -161,9 +162,9 @@ exec /bin/sh -c "$command"
     }
 
     /// `serve --instance <instance>` started by hand, as on a server; waits
-    /// until it holds its lock.
+    /// until it accepts connections; it takes its lock earlier.
     pub async fn start_user_daemon(&self, instance: &str) -> UserDaemon {
-        let before = self.running_daemons();
+        let before = self.accepting_daemons();
         let child = Command::new(self.install_server_daemon())
             .args(["--instance", instance, "serve"])
             .env_clear()
@@ -174,7 +175,7 @@ exec /bin/sh -c "$command"
             .spawn()
             .unwrap();
         let deadline = Instant::now() + TIMEOUT;
-        while self.running_daemons() == before {
+        while self.accepting_daemons() == before {
             assert!(Instant::now() < deadline, "the user's daemon did not start");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -217,6 +218,14 @@ exec /bin/sh -c "$command"
         self.daemon_pidfiles()
             .iter()
             .filter(|pidfile| locked(pidfile))
+            .count()
+    }
+
+    /// How many daemons under this runtime dir accept connections.
+    fn accepting_daemons(&self) -> usize {
+        self.daemon_pidfiles()
+            .iter()
+            .filter(|pidfile| UnixStream::connect(pidfile.with_file_name("sessiond.sock")).is_ok())
             .count()
     }
 
@@ -613,9 +622,17 @@ pub fn locked(pidfile: &Path) -> bool {
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 }
 }
 
+/// Copied into place by a child process: a write fd open here could leak into
+/// another test's fork, and Linux refuses to run a file open for writing.
 fn write_executable(path: &Path, contents: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, contents).unwrap();
+    let source = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(source.path(), contents).unwrap();
+    let status = std::process::Command::new("cp")
+        .args([source.path(), path])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cp to {} failed", path.display());
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
