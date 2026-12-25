@@ -16,6 +16,7 @@ services:
       - home:/home/dev
     environment:
       RUST_LOG: ${RUST_LOG:-info}
+      BPG_ALLOWED_ORIGINS: ${BPG_ALLOWED_ORIGINS:-}
 
 volumes:
   home:

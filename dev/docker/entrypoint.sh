@@ -35,4 +35,5 @@ as_dev sh -c 'exec bitplane-sessiond --instance box serve >>"$HOME/.bitplane-dev
 exec setpriv --reuid=dev --regid=dev --init-groups \
 	env -i HOME="$home" USER=dev LOGNAME=dev SHELL=/bin/bash LANG=C.UTF-8 \
 	XDG_RUNTIME_DIR="$runtime" PATH=/usr/local/bin:/usr/bin:/bin RUST_LOG="${RUST_LOG:-info}" \
+	BPG_ALLOWED_ORIGINS="${BPG_ALLOWED_ORIGINS:-}" \
 	bpg-server --listen 0.0.0.0:7420

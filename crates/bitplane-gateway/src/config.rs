@@ -12,6 +12,10 @@ pub const DEFAULT_CONFIG: &str = r#"# bpg-server's hosts. Read once at startup: 
 
 # listen = "127.0.0.1:7420"
 
+# Web pages allowed to connect, by origin. Requests without an Origin
+# (bp, cc, scripts) are always served; the gateway has no auth either way.
+# allowed_origins = ["http://localhost:5173"]
+
 # A local instance: a daemon on this machine that lives with the gateway.
 [hosts.local]
 transport = "local"
@@ -26,6 +30,7 @@ transport = "local"
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub listen: Option<String>,
+    pub allowed_origins: Vec<Origin>,
     pub hosts: Vec<HostEntry>,
 }
 
@@ -106,8 +111,44 @@ pub fn parse(text: &str) -> Result<Config, String> {
         .collect::<Result<_, _>>()?;
     Ok(Config {
         listen: file.listen,
+        allowed_origins: origins(file.allowed_origins.iter().map(String::as_str))?,
         hosts,
     })
+}
+
+/// Replaces `allowed_origins` when it lists any.
+pub const ALLOWED_ORIGINS_ENV: &str = "BPG_ALLOWED_ORIGINS";
+
+/// A web page's origin as a browser sends it in `Origin`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin(String);
+
+impl Origin {
+    /// Any URL with a host; only its `scheme://host[:port]` counts, without a default port.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let invalid = |reason: String| format!("allowed origin {text:?}: {reason}");
+        let url = url::Url::parse(text.trim()).map_err(|error| invalid(error.to_string()))?;
+        let host = url
+            .host_str()
+            .filter(|host| !host.is_empty())
+            .ok_or_else(|| invalid("has no host".into()))?;
+        let port = url
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
+        Ok(Self(format!("{}://{host}{port}", url.scheme())))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// `BPG_ALLOWED_ORIGINS`, comma-separated; `None` when it lists none.
+pub fn origins_from_env(value: &str) -> Result<Option<Vec<Origin>>, String> {
+    let entries = value.split(',').filter(|entry| !entry.trim().is_empty());
+    let origins = origins(entries).map_err(|error| format!("{ALLOWED_ORIGINS_ENV}: {error}"))?;
+    Ok((!origins.is_empty()).then_some(origins))
 }
 
 /// The icon names a host's `icon` may take besides `letter-a` … `letter-z`; cc draws these.
@@ -189,6 +230,8 @@ pub fn validate_host_id(id: &str) -> Result<(), String> {
 #[serde(deny_unknown_fields)]
 struct ConfigFile {
     listen: Option<String>,
+    #[serde(default)]
+    allowed_origins: Vec<String>,
     #[serde(default)]
     hosts: toml::map::Map<String, toml::Value>,
 }
@@ -284,6 +327,10 @@ fn home_from_passwd() -> PathBuf {
     }
 }
 
+fn origins<'a>(entries: impl IntoIterator<Item = &'a str>) -> Result<Vec<Origin>, String> {
+    entries.into_iter().map(Origin::parse).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,6 +376,7 @@ mod tests {
     fn the_default_config_lists_one_local_instance() {
         let config = parse(DEFAULT_CONFIG).unwrap();
         assert_eq!(config.listen, None);
+        assert_eq!(config.allowed_origins, Vec::<Origin>::new());
         assert_eq!(
             config.hosts,
             vec![HostEntry {
@@ -394,6 +442,45 @@ mod tests {
             let error = parse(toml).unwrap_err();
             assert!(error.contains(needle), "{toml}: {error}");
         }
+    }
+
+    #[test]
+    fn allowed_origins_keep_only_what_a_browser_sends() {
+        let config = parse(
+            "allowed_origins = [\" http://Localhost:5173/app \", \"https://x:443\", \"tauri://localhost\", \"http://[::1]:80\"]",
+        )
+        .unwrap();
+        assert_eq!(
+            config
+                .allowed_origins
+                .iter()
+                .map(Origin::as_str)
+                .collect::<Vec<_>>(),
+            vec![
+                "http://localhost:5173",
+                "https://x",
+                "tauri://localhost",
+                "http://[::1]"
+            ]
+        );
+        for origin in ["", "*", "null", "localhost:5173", "http://", "file:///tmp"] {
+            assert!(Origin::parse(origin).is_err(), "{origin:?}");
+        }
+    }
+
+    #[test]
+    fn the_environment_lists_origins_by_comma() {
+        let origins = origins_from_env(" http://a:1 ,http://b:2,")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            origins.iter().map(Origin::as_str).collect::<Vec<_>>(),
+            vec!["http://a:1", "http://b:2"]
+        );
+        assert_eq!(origins_from_env("").unwrap(), None);
+        assert_eq!(origins_from_env(" , ").unwrap(), None);
+        let error = origins_from_env("not a url").unwrap_err();
+        assert!(error.starts_with("BPG_ALLOWED_ORIGINS"), "{error}");
     }
 
     #[test]

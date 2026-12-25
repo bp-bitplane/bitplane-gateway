@@ -47,6 +47,7 @@ impl Drop for UserDaemon {
 pub struct GatewayBuilder {
     config: Option<String>,
     args: Vec<String>,
+    envs: Vec<(String, String)>,
     listen: Option<String>,
 }
 
@@ -233,6 +234,7 @@ exec /bin/sh -c "$command"
         GatewayBuilder {
             config: None,
             args: Vec::new(),
+            envs: Vec::new(),
             listen: Some("127.0.0.1:0".into()),
         }
     }
@@ -273,6 +275,11 @@ impl GatewayBuilder {
         self
     }
 
+    pub fn env(mut self, name: &str, value: &str) -> Self {
+        self.envs.push((name.into(), value.into()));
+        self
+    }
+
     /// Leaves out `--listen`, so `config.toml` decides.
     pub fn no_listen_flag(mut self) -> Self {
         self.listen = None;
@@ -305,6 +312,7 @@ impl GatewayBuilder {
             .args(&self.args)
             .env_clear()
             .envs(dirs.env())
+            .envs(self.envs.iter().cloned())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -370,11 +378,15 @@ impl Gateway {
         Connection::open(self.url(path).into_client_request().unwrap()).await
     }
 
-    pub async fn connect_with_origin(&self, path: &str) -> Result<Connection, tungstenite::Error> {
+    pub async fn connect_with_origin(
+        &self,
+        path: &str,
+        origin: &str,
+    ) -> Result<Connection, tungstenite::Error> {
         let mut request = self.url(path).into_client_request().unwrap();
         request
             .headers_mut()
-            .insert("Origin", "https://example.com".parse().unwrap());
+            .insert("Origin", origin.parse().unwrap());
         Connection::open(request).await
     }
 

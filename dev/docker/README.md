@@ -38,6 +38,16 @@ With `BITPLANE_CC_GATEWAY` set, cc ignores its saved gateways, keeps its saved p
 
 The port is not 7420: that is cc's own on-demand gateway. `BPG_DEV_PORT` picks another.
 
+### Web pages
+
+The gateway refuses requests from web pages unless their origin is allowed. `BPG_ALLOWED_ORIGINS` (comma-separated origins) lets a page served elsewhere, such as a browser cc on Vite, connect:
+
+```zsh
+setopt interactivecomments
+# let a page on the Vite dev server connect
+BPG_ALLOWED_ORIGINS=http://localhost:5173 docker compose -f dev/docker/compose.yaml up --build
+```
+
 ### Loopback and "on this machine"
 
 The gateway has no auth, so the port is published on loopback only. Because the URL is loopback, cc counts the `local` host as this machine and offers Open in VS Code for paths that only exist in the container (the spec's documented port-forward case). To see `local` the way a remote gateway's host looks, publish on all interfaces and add the gateway by your machine's name, on a network you trust:

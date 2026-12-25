@@ -238,14 +238,106 @@ async fn listen_comes_from_config_unless_the_flag_overrides_it() {
 }
 
 #[tokio::test]
-async fn requests_with_an_origin_are_refused_on_both_endpoints() {
+async fn requests_with_an_origin_are_refused_on_both_endpoints_by_default() {
     let dirs = HostDirs::new();
     let gateway = dirs.gateway().start(&dirs).await;
 
     for path in ["/ws", "/ws/hosts/local"] {
-        let error = gateway.connect_with_origin(path).await.err().unwrap();
+        let error = gateway
+            .connect_with_origin(path, "https://example.com")
+            .await
+            .err()
+            .unwrap();
         assert_eq!(http_status(&error), Some(403), "{path}");
     }
+}
+
+#[tokio::test]
+async fn allowed_origins_connect_on_both_endpoints_and_others_are_refused() {
+    let dirs = HostDirs::new();
+    let gateway = dirs
+        .gateway()
+        .config(
+            "allowed_origins = [\"http://localhost:5173\"]\n[hosts.local]\ntransport = \"local\"\n",
+        )
+        .start(&dirs)
+        .await;
+
+    let mut connection = gateway
+        .connect_with_origin("/ws", "http://localhost:5173")
+        .await
+        .unwrap();
+    let reply = connection.gateway_hello(1, 1).await;
+    assert!(reply.get("result").is_some(), "{reply}");
+    gateway
+        .connect_with_origin("/ws/hosts/local", "http://localhost:5173")
+        .await
+        .unwrap();
+
+    for origin in [
+        "http://localhost:5174",
+        "https://localhost:5173",
+        "http://localhost:5173/",
+    ] {
+        let error = gateway
+            .connect_with_origin("/ws", origin)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(http_status(&error), Some(403), "{origin}");
+    }
+    gateway.connect("/ws").await.unwrap();
+}
+
+#[tokio::test]
+async fn the_environment_replaces_the_configured_origins() {
+    let dirs = HostDirs::new();
+    let gateway = dirs
+        .gateway()
+        .config("allowed_origins = [\"http://from-config:1\"]\n")
+        .env("BPG_ALLOWED_ORIGINS", "http://from-env:1,http://from-env:2")
+        .start(&dirs)
+        .await;
+
+    for origin in ["http://from-env:1", "http://from-env:2"] {
+        gateway.connect_with_origin("/ws", origin).await.unwrap();
+    }
+    let error = gateway
+        .connect_with_origin("/ws", "http://from-config:1")
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(http_status(&error), Some(403));
+}
+
+#[tokio::test]
+async fn an_environment_listing_no_origins_keeps_the_configured_ones() {
+    let dirs = HostDirs::new();
+    let gateway = dirs
+        .gateway()
+        .config("allowed_origins = [\"http://from-config:1\"]\n")
+        .env("BPG_ALLOWED_ORIGINS", " , ")
+        .start(&dirs)
+        .await;
+
+    gateway
+        .connect_with_origin("/ws", "http://from-config:1")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_malformed_origin_stops_the_gateway_at_startup() {
+    let dirs = HostDirs::new();
+
+    let (code, stderr) = dirs
+        .gateway()
+        .env("BPG_ALLOWED_ORIGINS", "not a url")
+        .start_failing(&dirs)
+        .await;
+
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("BPG_ALLOWED_ORIGINS"), "{stderr}");
 }
 
 #[tokio::test]
