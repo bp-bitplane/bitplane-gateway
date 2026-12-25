@@ -24,6 +24,7 @@ toml = "1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

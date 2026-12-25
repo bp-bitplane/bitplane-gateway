@@ -40,13 +40,21 @@ fn main() -> ExitCode {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
     let paths = Paths::from_env(&|name| std::env::var(name).ok());
-    let config = match config::load_or_create(&paths.config) {
+    let mut config = match config::load_or_create(&paths.config) {
         Ok(config) => config,
         Err(error) => {
             eprintln!("bpg-server: {error}");
             return ExitCode::FAILURE;
         }
     };
+    match origins_from_env() {
+        Ok(Some(origins)) => config.allowed_origins = origins,
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("bpg-server: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
     let listen = cli
         .listen
         .or_else(|| config.listen.clone())
@@ -86,5 +94,15 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = term.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
+    }
+}
+
+fn origins_from_env() -> Result<Option<Vec<config::Origin>>, String> {
+    match std::env::var(config::ALLOWED_ORIGINS_ENV) {
+        Ok(value) => config::origins_from_env(&value),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(format!("{}: not UTF-8", config::ALLOWED_ORIGINS_ENV))
+        }
     }
 }

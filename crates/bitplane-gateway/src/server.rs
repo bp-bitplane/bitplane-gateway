@@ -1,5 +1,6 @@
 //! `bpg-server`: plain WebSocket, no TLS, no auth. `/ws` is the gateway
-//! connection, `/ws/hosts/<id>` a host connection.
+//! connection, `/ws/hosts/<id>` a host connection. `allowed_origins` is no
+//! auth: any client that isn't a browser can set its own `Origin`.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -17,7 +18,7 @@ use axum::routing::get;
 use bitplane_protocol::gateway::{GatewayInfo, GatewayMode, HostTransport};
 use tokio::sync::{Notify, watch};
 
-use crate::config::{Config, HostKind, Paths};
+use crate::config::{Config, HostKind, Origin, Paths};
 use crate::hosts::Hosts;
 use crate::local::{HostError, Install, LocalInstance};
 use crate::ssh::SshHost;
@@ -161,6 +162,7 @@ pub async fn run(
     if !address.ip().is_loopback() {
         tracing::warn!(%address, "listening on a non-loopback address: the gateway has no auth, so anyone who can reach it controls your hosts");
     }
+    let allowed_origins: Arc<[Origin]> = config.allowed_origins.into();
     let mut instances = BTreeMap::new();
     let mut ssh_hosts = BTreeMap::new();
     let mut icons = BTreeMap::new();
@@ -233,7 +235,10 @@ pub async fn run(
     let app = Router::new()
         .route("/ws", get(gateway_connection))
         .route("/ws/hosts/{id}", get(host_connection))
-        .layer(middleware::from_fn(reject_origin))
+        .layer(middleware::from_fn_with_state(
+            allowed_origins,
+            check_origin,
+        ))
         .with_state(gateway.clone());
 
     tracing::info!(%address, ?mode, instance = %gateway.info.instance, "listening on {address}");
@@ -295,10 +300,19 @@ async fn host_connection(
     }
 }
 
-/// A browser always sends `Origin`; no web page may drive the gateway.
-async fn reject_origin(request: Request, next: Next) -> Response {
-    if request.headers().contains_key(header::ORIGIN) {
-        return (StatusCode::FORBIDDEN, "requests with an Origin are refused").into_response();
+/// A browser always sends `Origin`; only the pages in `allowed_origins` may
+/// drive the gateway.
+async fn check_origin(
+    State(allowed): State<Arc<[Origin]>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if let Some(origin) = request.headers().get(header::ORIGIN)
+        && !allowed
+            .iter()
+            .any(|entry| entry.as_str().as_bytes() == origin.as_bytes())
+    {
+        return (StatusCode::FORBIDDEN, "this Origin isn't allowed").into_response();
     }
     next.run(request).await
 }
