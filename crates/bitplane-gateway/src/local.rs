@@ -1,7 +1,7 @@
-//! Local instances (gateway ADR 0040): daemons on this machine the gateway
+//! Local instances: daemons on this machine the gateway
 //! starts as `serve --instance <id> --exclusive --lifeline-fd 3 --ready-fd 4`
 //! and bridges through `stdio --no-start`. Closing the lifeline, by exiting
-//! or crashing, stops them with restore. A restart (gateway ADR 0040) is
+//! or crashing, stops them with restore. A restart is
 //! `shutdown --restore` and a start of the same version, or of the
 //! gateway's for an update.
 

@@ -1,5 +1,5 @@
 //! `$BITPLANE_HOME_DIR/.bitplane/gateway/config.toml`: the host list, read
-//! once at startup and written only when missing (gateway ADR 0040).
+//! once at startup and written only when missing.
 
 use std::path::{Path, PathBuf};
 
