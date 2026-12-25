@@ -6,9 +6,11 @@ The domain is documented on [bitplane.cloud](https://bitplane.cloud/docs/gateway
 
 ## Before exploring, read these
 
-- **[The gateway's glossary](https://bitplane.cloud/docs/gateway/glossary)**: the terms that belong to the gateway.
-- **[The protocol's glossary](https://protocol.bitplane.cloud/reference/glossary)**: the terms every bitplane tool shares, such as host, session and agent.
-- **[The gateway's docs](https://bitplane.cloud/docs/gateway)**: concepts, guides and reference.
+Each is given as a path in a sibling checkout, relative to this repo's root, and as a URL. Read the checkout when it exists: it can be ahead of the site.
+
+- **The gateway's glossary**, `../bitplane-docs/docs/gateway/glossary.md` or [online](https://bitplane.cloud/docs/gateway/glossary): the terms that belong to the gateway.
+- **The protocol's glossary**, `../bitplane-protocol/GLOSSARY.md` or [online](https://protocol.bitplane.cloud/reference/glossary): the terms every bitplane tool shares, such as host, session and agent.
+- **The gateway's docs**, `../bitplane-docs/docs/gateway/` or [online](https://bitplane.cloud/docs/gateway): concepts, guides and reference.
 
 ## Use the glossary's vocabulary
 
