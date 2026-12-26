@@ -1,5 +1,7 @@
 mod harness;
 
+use std::time::Duration;
+
 use harness::{DAEMON_VERSION, HostDirs, host_in, wait_for_host};
 use serde_json::json;
 
@@ -67,6 +69,21 @@ async fn each_host_connection_runs_its_own_ssh() {
     let (_second, _) = gateway.host("box").await;
 
     assert_eq!(dirs.ssh_runs().len(), 2);
+}
+
+#[tokio::test]
+async fn a_quiet_ssh_host_connection_does_not_spin() {
+    let dirs = HostDirs::new();
+    dirs.install_ssh_stub();
+    let _daemon = dirs.start_user_daemon("local").await;
+    let gateway = dirs.gateway().config(BOX).start(&dirs).await;
+    let (_host, _) = gateway.host("box").await;
+
+    let before = gateway.cpu_time().await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let used = gateway.cpu_time().await - before;
+
+    assert!(used < Duration::from_millis(1500), "used {used:?} in 3s");
 }
 
 #[tokio::test]

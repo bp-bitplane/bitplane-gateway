@@ -140,8 +140,9 @@ pub async fn serve(socket: WebSocket, id: String, gateway: Arc<Gateway>) {
                     }
                 }
             }
-            changed = generations.changed() => {
-                if changed.is_err() || !restarted(&generations) {
+            // Errs at once for an ssh host; handling that here would spin the loop.
+            Ok(()) = generations.changed() => {
+                if !restarted(&generations) {
                     continue;
                 }
                 stop(&mut child).await;

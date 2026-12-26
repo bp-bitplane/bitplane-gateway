@@ -411,6 +411,23 @@ impl Gateway {
         self.child.id().unwrap() as i32
     }
 
+    /// CPU time used so far; `ps` on Linux rounds it down to whole seconds.
+    pub async fn cpu_time(&self) -> Duration {
+        let output = Command::new("ps")
+            .args(["-o", "time=", "-p", &self.pid().to_string()])
+            .output()
+            .await
+            .unwrap();
+        let time = String::from_utf8(output.stdout).unwrap();
+        let seconds = time.trim().split(':').fold(0.0, |total, part| {
+            total * 60.0
+                + part
+                    .parse::<f64>()
+                    .unwrap_or_else(|_| panic!("ps: {time:?}"))
+        });
+        Duration::from_secs_f64(seconds)
+    }
+
     pub async fn kill(&mut self) {
         let _ = self.child.kill().await;
     }
