@@ -300,14 +300,19 @@ async fn host_connection(
     }
 }
 
-/// A browser always sends `Origin`; only the pages in `allowed_origins` may
-/// drive the gateway.
+/// The page of the Command Center's desktop app. No website can have this
+/// origin.
+const APP_ORIGIN: &[u8] = b"tauri://localhost";
+
+/// A browser always sends `Origin`; only the desktop app's page and those in
+/// `allowed_origins` may drive the gateway.
 async fn check_origin(
     State(allowed): State<Arc<[Origin]>>,
     request: Request,
     next: Next,
 ) -> Response {
     if let Some(origin) = request.headers().get(header::ORIGIN)
+        && origin.as_bytes() != APP_ORIGIN
         && !allowed
             .iter()
             .any(|entry| entry.as_str().as_bytes() == origin.as_bytes())
