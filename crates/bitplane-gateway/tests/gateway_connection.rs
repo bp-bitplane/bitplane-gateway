@@ -290,6 +290,31 @@ async fn allowed_origins_connect_on_both_endpoints_and_others_are_refused() {
 }
 
 #[tokio::test]
+async fn the_desktop_apps_origin_connects_whatever_origins_are_allowed() {
+    let dirs = HostDirs::new();
+    let gateway = dirs
+        .gateway()
+        .env("BPG_ALLOWED_ORIGINS", "http://from-env:1")
+        .start(&dirs)
+        .await;
+
+    for path in ["/ws", "/ws/hosts/local"] {
+        gateway
+            .connect_with_origin(path, "tauri://localhost")
+            .await
+            .unwrap();
+    }
+    for origin in ["http://tauri.localhost", "tauri://localhost:1"] {
+        let error = gateway
+            .connect_with_origin("/ws", origin)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(http_status(&error), Some(403), "{origin}");
+    }
+}
+
+#[tokio::test]
 async fn the_environment_replaces_the_configured_origins() {
     let dirs = HostDirs::new();
     let gateway = dirs

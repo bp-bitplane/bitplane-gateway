@@ -12,8 +12,9 @@ pub const DEFAULT_CONFIG: &str = r#"# bpg-server's hosts. Read once at startup: 
 
 # listen = "127.0.0.1:7420"
 
-# Web pages allowed to connect, by origin. Requests without an Origin
-# (bp, cc, scripts) are always served; the gateway has no auth either way.
+# Web pages allowed to connect, by origin. The Command Center app and requests
+# without an Origin (bp, scripts) are always served; the gateway has no auth
+# either way.
 # allowed_origins = ["http://localhost:5173"]
 
 # A local instance: a daemon on this machine that lives with the gateway.
